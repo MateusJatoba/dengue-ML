@@ -63,6 +63,17 @@ def construir(horizonte: int) -> pd.DataFrame:
     pop_ref = base.groupby("cidade")["pop"].transform("last")
     incidencia = base["casos_est"] / pop_ref * 1e5
     df["rotulo"] = incidencia.groupby(base["cidade"]).shift(-horizonte)
+    # Atributos ampliados: nível atual da incidência, defasagens e clima defasado.
+    # Usam só informação disponível na semana t. Ausentes no início de cada série.
+    cidade = base["cidade"]
+    df["incidencia_atual"] = incidencia
+    for k in range(1, 5):
+        df[f"inc_lag{k}"] = incidencia.groupby(cidade).shift(k)
+    df["inc_media4"] = df[["incidencia_atual", "inc_lag1", "inc_lag2", "inc_lag3"]].mean(axis=1)
+    df["inc_var4"] = df["incidencia_atual"] - df["inc_lag4"]
+    for col in ("tempmed", "umidmed"):
+        for k in (2, 4):
+            df[f"{col}_lag{k}"] = base.groupby("cidade")[col].shift(k)
 
     return df.dropna(subset=["rotulo"]).reset_index(drop=True)
 

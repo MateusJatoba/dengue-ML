@@ -106,7 +106,48 @@ Versão inicial e mais simples que a engenharia de atributos descrita acima, ger
 
 **Troca de população do InfoDengue (SE 202306):** o `pop` muda em todas as cidades nessa semana (de -13% em Itabuna a +23% em Ilhéus), o que cria um degrau em `p_inc100k`. Decisão: não excluir semanas e recalcular a incidência com a população mais recente de cada cidade para toda a série. A incidência histórica fica coerente entre os anos, mas usa a população do Censo 2022 também em 2015-2022 e pode divergir da publicada na época.
 
-**Ainda não feito neste teste:** lags e variações entre semanas, seno e cosseno da semana do ano, tratamento dos ausentes de `tempmed` e `umidmed` (4,95%, com atenção a Barreiras de 2017 a 2023), codificação de `cidade` e `estacao` e a divisão temporal.
+**Atributos ampliados:** além dos atributos acima, a base traz `incidencia_atual`, `inc_lag1` a `inc_lag4` (incidência 1 a 4 semanas antes), `inc_media4` (média das últimas 4 semanas), `inc_var4` (incidência atual menos a de 4 semanas antes) e `tempmed_lag2`, `tempmed_lag4`, `umidmed_lag2` e `umidmed_lag4`. Todos usam apenas informação da semana `t` ou anterior. Os lags ficam ausentes no início de cada série.
+
+**Ainda não feito:** seno e cosseno da semana do ano, tratamento dos ausentes de clima (4,95%, com atenção a Barreiras de 2017 a 2023; o modelo documentado abaixo não usa clima e dispensa esse tratamento) e a regressão linear do plano original.
+
+### Modelo: XGBoost ampliado, sem clima
+
+Regressão com `XGBRegressor`, treinada por `src/treinar_xgboost.py`. É a versão com melhor resultado entre as testadas.
+
+**Alvo:** o mesmo `rotulo`, incidência por 100 mil habitantes quatro semanas à frente, em escala original (sem `log`). As previsões negativas são truncadas em zero.
+
+**Atributos (15):** `cidade`, `casos_est`, `Rt`, `receptivo`, `transmissao`, `nivel_inc`, `trimestre`, `estacao`, `incidencia_atual`, `inc_lag1` a `inc_lag4`, `inc_media4` e `inc_var4`. Ficam de fora `tempmed`, `umidmed` e os lags de clima. `cidade` e `estacao` entram como categóricas nativas do XGBoost, e os ausentes dos lags são tratados pelo próprio algoritmo.
+
+**Divisão dos dados (temporal, 60% e 40%):**
+
+| Conjunto | Período | Linhas |
+| --- | --- | --- |
+| Treino | 04/01/2015 a 28/11/2021 | 5.415 |
+| Validação | 02/01/2022 a 30/08/2026 | 3.660 |
+
+O corte está em 60% das semanas. Entre treino e validação há uma folga de 4 semanas (o horizonte do rótulo), para que nenhum alvo do treino caia no período de validação.
+
+**Parâmetros:** profundidade 3, 200 árvores e `min_child_weight` 3, escolhidos entre 8 combinações por validação cruzada em janelas crescentes (3 dobras de 52 semanas) dentro do treino, sem usar a validação. Valores fixos: taxa de aprendizado 0,05, `subsample` 0,8, `colsample_bytree` 0,8, `tree_method=hist` e semente 42.
+
+**Resultado na validação (incidência por 100 mil):**
+
+| Modelo | MAE | RMSE | R² |
+| --- | --- | --- | --- |
+| Persistência | 11,65 | 41,80 | 0,505 |
+| XGBoost ampliado, sem clima | 11,17 | 41,65 | 0,508 |
+| XGBoost ampliado, com clima | 11,53 | 47,04 | 0,373 |
+| XGBoost, 10 atributos originais, com clima | 14,35 | 55,07 | 0,141 |
+
+**Como ler o resultado:**
+
+- O modelo empata com a persistência. O MAE cai cerca de 4% e o R² é praticamente igual; uma diferença desse tamanho não permite afirmar que o modelo prevê melhor.
+- A variante sem clima foi escolhida olhando a validação, o que a favorece levemente. As quatro variantes estão na tabela para comparação.
+- O clima não ajudou: a versão com clima ficou pior. Não foi investigado se a causa é sobreajuste ou a qualidade dos dados de clima, sobretudo em Barreiras.
+- Atributos mais importantes (ganho): `incidencia_atual` (0,25), `estacao` (0,15), `cidade` (0,10), `Rt` (0,10) e `inc_var4` (0,09). `nivel_inc` não contribuiu.
+- Por cidade, o modelo supera a persistência no MAE em Eunápolis, Feira de Santana, Jequié, Juazeiro, Porto Seguro, Teixeira de Freitas e Vitória da Conquista, e perde em Salvador, Itabuna, Ilhéus, Paulo Afonso e Lauro de Freitas. O pior caso é Salvador (MAE 7,6 contra 3,0 da persistência, R² de -4,8), onde a incidência é baixa e o erro relativo pesa. As métricas completas por cidade estão em `data/processed/xgboost/metricas_por_cidade_ampliado_sem_clima.csv`.
+- O período de validação inclui 2024, ano de epidemia (incidência média de 44 por 100 mil, contra 2 a 22 nos demais anos), que pode dominar os erros. A análise por ano ainda não foi feita.
+
+**Arquivos gerados** em `data/processed/xgboost/`: `modelo_ampliado_sem_clima.json`, `previsoes_validacao_ampliado_sem_clima.csv`, `metricas_ampliado_sem_clima.csv` e `metricas_por_cidade_ampliado_sem_clima.csv`. Os arquivos sem os sufixos `_basico` ou `_ampliado` vêm da primeira rodada e estão desatualizados.
 
 ### 5. Divisão dos dados
 
@@ -144,6 +185,9 @@ Um modelo só é considerado útil se superar essa regra.
 - **População única na incidência.** O rótulo do primeiro teste usa a população do Censo 2022 em toda a série, inclusive em 2015-2022.
 - **Estações com datas fixas.** O limite entre estações varia um ou dois dias entre os anos.
 - **Semanas recentes.** `casos_est` das cerca de 10 últimas semanas é uma estimativa de nowcasting e pode ser revisada.
+- **XGBoost sem ganho claro sobre a persistência.** O melhor modelo empata com a regra "o futuro é igual ao presente" e perde em cidades de incidência baixa, como Salvador.
+- **Extrapolação das árvores.** Árvores de decisão não preveem valores acima dos vistos no treino. Em Vitória da Conquista o máximo da incidência foi 141 no treino e 1.044 na validação, e em Teixeira de Freitas foi 121 e 690.
+- **Poucos anos de treino.** O treino cobre 2015 a 2021 (cerca de 7 anos), com poucos ciclos epidêmicos por cidade.
 
 ## Estrutura do projeto
 
@@ -151,10 +195,12 @@ Um modelo só é considerado útil se superar essa regra.
 src/
   extrair_infodengue.py   extração dos dados da API
   construir_atributos.py  atributos e rótulo do primeiro teste
+  treinar_xgboost.py      treino e validação da regressão XGBoost
 data/
   cidades.csv             nome, uf e geocode das cidades
   raw/                    um CSV por cidade, como veio da API
   processed/              base consolidada e base de modelagem
+  processed/xgboost/      modelos, previsões e métricas do XGBoost
 requirements.txt
 README.md
 ```
@@ -164,8 +210,10 @@ README.md
 - [x] Definição do problema, dos alvos e das fontes
 - [x] Extração dos dados do InfoDengue
 - [x] Base de modelagem do primeiro teste (atributos e rótulo)
-- [ ] Tratamento dos ausentes de clima e divisão temporal
-- [ ] Atributos adicionais (lags, sazonalidade em seno e cosseno)
+- [x] Divisão temporal 60% e 40% e atributos ampliados (lags da incidência e clima defasado)
+- [x] Treino e avaliação do XGBoost (ampliado, sem clima)
+- [ ] Atributos adicionais (seno e cosseno da semana do ano)
+- [ ] Análise do desempenho por ano de validação
 - [ ] Treino e avaliação da regressão linear
 - [ ] Treino e avaliação dos classificadores
 - [ ] Relatório final
@@ -187,6 +235,14 @@ python src/construir_atributos.py --horizonte 4
 ```
 
 `--horizonte` é o número de semanas à frente do rótulo (padrão: 4). O resultado é `data/processed/base_modelagem.csv`.
+
+Para treinar e avaliar o XGBoost ampliado, sem clima (modelo documentado acima):
+
+```
+python src/treinar_xgboost.py --ajustar --sem-clima
+```
+
+Opções: `--conjunto basico|ampliado` (padrão: ampliado), `--sem-clima` e `--ajustar` (escolhe os parâmetros por validação cruzada dentro do treino). O script usa `xgboost` e `scikit-learn`, listados em `requirements.txt`.
 
 Parâmetros opcionais da extração:
 
